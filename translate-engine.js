@@ -182,6 +182,79 @@
     });
   }
 
+  // 关闭思考/推理的候选档位:各家 OpenAI 兼容接口的开关参数互不相同,
+  // 而严格校验的接口(如 OpenAI 官方)收到不认识的字段会直接 400。
+  // 所以不能一次全发,只能按顺序试:被拒就换下一档,全部被拒则退回不带任何扩展字段的原始请求体。
+  // dropTemperature:推理模型(GPT-5 / o 系列)只接受默认温度,带上 temperature 会先被 400 挡在门外,
+  // 连思考开关都没机会生效,所以这两档顺带把 temperature 去掉
+  var THINKING_OFF_VARIANTS = [
+    { body: { thinking: { type: 'disabled' } } },                    // DeepSeek / 智谱 GLM
+    { body: { enable_thinking: false } },                            // 阿里通义 / 硅基流动
+    { body: { chat_template_kwargs: { enable_thinking: false } } },  // vLLM 系(Qwen 自托管/中转)
+    { body: { reasoning_effort: 'none' }, dropTemperature: true },   // OpenAI GPT-5.1 / Gemini 2.5
+    { body: { reasoning_effort: 'minimal' }, dropTemperature: true },// OpenAI GPT-5 / o 系列(无 none 档)
+    { body: { reasoning: { effort: 'none' } } },                     // OpenRouter:彻底关闭
+    { body: { reasoning: { enabled: false } } },                     // OpenRouter:旧形态
+    { body: {} }                                                     // 兜底:一个扩展字段都不发
+  ];
+
+  // 档位记忆:接口地址+模型 → 上次成功的档位下标。记住后只发那一档,
+  // 否则每条文本都要从第一档重新试起,白白多付几次 400。只存内存:MV3 重启后最多重探一次。
+  var thinkingVariantMemo = {};
+
+  // 400/422 才算「这个参数不被接受」,可以换档;401/403/超时/网络与档位无关,原样抛出
+  function isVariantRejected(err) {
+    return !!err && (err.code === 'HTTP_400' || err.code === 'HTTP_422');
+  }
+
+  // 打底请求体 + 某档位的关思考字段(打底只有模型/消息/温度,档位只追加自己的字段)
+  function bodyWithVariant(base, variant) {
+    var body = {};
+    for (var k in base) body[k] = base[k];
+    if (variant.dropTemperature) delete body.temperature;
+    for (var v in variant.body) body[v] = variant.body[v];
+    return body;
+  }
+
+  // 回复里是否真的带着思考内容。有些接口对不认识的字段不报错,而是默默忽略:
+  // 请求虽然成功,思考却照旧开着。这种情况必须再换下一档,否则「关思考」等于没做
+  function thinkingUsed(data) {
+    var msg = data.choices[0].message || {};
+    if (msg.reasoning_content) return true;                            // DeepSeek / 智谱 / vLLM
+    if (msg.reasoning) return true;                                    // OpenRouter
+    if (msg.reasoning_details && msg.reasoning_details.length) return true;
+    var details = data.usage && data.usage.completion_tokens_details;   // OpenAI
+    return !!(details && details.reasoning_tokens > 0);
+  }
+
+  // 发送翻译请求:被拒(400/422)就换下一档,参数被默默忽略(仍带着思考)也换下一档
+  function translateWithThinkingOff(endpoint, headers, base) {
+    var memoKey = endpoint + '\u0000' + base.model;
+    var start = thinkingVariantMemo.hasOwnProperty(memoKey) ? thinkingVariantMemo[memoKey] : 0;
+    function attempt(index) {
+      return fetchWithTimeout(endpoint, {
+        method: 'POST',
+        headers: headers,
+        body: JSON.stringify(bodyWithVariant(base, THINKING_OFF_VARIANTS[index]))
+      }).then(function (res) {
+        if (!res.ok) throw httpError(res.status);
+        return parseJson(res);
+      }).then(function (data) {
+        if (!data || !data.choices || !data.choices[0] || !data.choices[0].message) throw badResponseError();
+        // 只在「这一档确实把思考关掉了」时才记住它;被忽略或已是最后一档就只能认了
+        if (thinkingUsed(data)) {
+          if (index + 1 < THINKING_OFF_VARIANTS.length) return attempt(index + 1);
+        }
+        thinkingVariantMemo[memoKey] = index;
+        return data.choices[0].message.content;
+      }, function (err) {
+        if (isVariantRejected(err) && index + 1 < THINKING_OFF_VARIANTS.length) return attempt(index + 1);
+        throw err;
+      });
+    }
+    return attempt(start);
+  }
+
   // 各翻译引擎实现,统一 translate(text, from, to) 接口
   var ENGINES = {
     google: {
@@ -333,7 +406,7 @@
             ' Output only the translated text, without quotes or explanations.';
         var headers = { 'Content-Type': 'application/json' };
         if (key) headers['Authorization'] = 'Bearer ' + key;
-        var body = {
+        var base = {
           model: model,
           messages: [
             { role: 'system', content: systemPrompt },
@@ -342,17 +415,7 @@
           temperature: 0.3
         };
         var endpoint = url.replace(/\/+$/, '') + '/chat/completions';
-        return fetchWithTimeout(endpoint, {
-          method: 'POST',
-          headers: headers,
-          body: JSON.stringify(body)
-        }).then(function (res) {
-          if (!res.ok) throw httpError(res.status);
-          return parseJson(res);
-        }).then(function (data) {
-          if (!data || !data.choices || !data.choices[0] || !data.choices[0].message) throw badResponseError();
-          return data.choices[0].message.content;
-        });
+        return translateWithThinkingOff(endpoint, headers, base);
       }
     }
   };

@@ -374,6 +374,153 @@
 
 
 
+    // ===== 自定义 (OpenAI 兼容) 引擎的多套配置 =====
+    // 档案表与选择键的口径在 custom-profiles.js 里;引擎真正读取的仍是 trans.custom.* 这组
+    // 镜像键,所以「换一家」= 把选中档案投影到镜像键 —— translate-engine.js 与 background.js
+    // 不用认识档案,网页翻译链路零改动。
+    var CUSTOM_ENGINE_ID = 'custom';
+    var CUSTOM_PROFILE_NEW = '__new__';
+    // 档案自己的名字:不进 trans.custom.* 镜像键(引擎不认识它),只跟着档案表存取
+    var CUSTOM_PROFILE_NAME = 'name';
+
+    function customEngineFields() {
+      var eng = TranslateEngine.ENGINES[CUSTOM_ENGINE_ID];
+      return (eng && eng.fields) || [];
+    }
+
+    function loadCustomProfiles() {
+      return CustomProfiles.parse(localStorage.getItem(CustomProfiles.LIST_KEY));
+    }
+
+    // 把档案变成「当前配置」:选择键与镜像键一起落盘,三者永远同指一条档案
+    function setCustomProfileActive(list, profile) {
+      localStorage.setItem(CustomProfiles.LIST_KEY, CustomProfiles.serialize(list));
+      localStorage.setItem(CustomProfiles.ACTIVE_KEY, profile.id);
+      var mirror = CustomProfiles.mirrorOf(customEngineFields(), profile);
+      Object.keys(mirror).forEach(function (key) { localStorage.setItem(key, mirror[key]); });
+    }
+
+    // 至少得有一条档案:老用户升级时用镜像键(trans.custom.*)里的存量配置种子第一条,
+    // 所以「原本就填好的一家」升级后依然是当前配置,不需要重新填一遍
+    function ensureCustomProfiles() {
+      var list = loadCustomProfiles();
+      var storedActive = localStorage.getItem(CustomProfiles.ACTIVE_KEY);
+      var activeId = CustomProfiles.activeOf(storedActive, list);
+      if (!list.length) {
+        var seed = CustomProfiles.capture(customEngineFields(), function (key) {
+          return localStorage.getItem(key) || '';
+        });
+        seed.id = CustomProfiles.mintId([]);
+        list = CustomProfiles.upsert([], seed);
+        setCustomProfileActive(list, seed);
+        activeId = seed.id;
+      } else if (storedActive !== activeId) {
+        localStorage.setItem(CustomProfiles.ACTIVE_KEY, activeId);
+      }
+      return { list: list, activeId: activeId, profile: CustomProfiles.find(list, activeId) };
+    }
+
+    // 换定一家:落盘 + 解除锁定 + 通知引擎 + 重画。切换/新建/删除共用这一条路径,
+    // 「当前档案 = 选择键 = 镜像键」的三方一致只在这里维护
+    function activateCustomProfile(list, profile, containerEl, store) {
+      setCustomProfileActive(list, profile);
+      // 锁定是「这一家的配置确认过了」,换到别的家不成立
+      localStorage.removeItem('ui.trans.locked.' + CUSTOM_ENGINE_ID);
+      store.onFieldChange();
+      renderEngineSection(containerEl, store);
+    }
+
+    // 下拉换档 / 新建:只动选择键与镜像键,引擎侧无感
+    function selectCustomProfile(id, containerEl, store) {
+      var state = ensureCustomProfiles();
+      var list = state.list;
+      var profile = CustomProfiles.find(list, id);
+      if (!profile) {
+        // 新建:当前这一家还全空就直接用它,免得连点几下在下拉里堆一串「未命名配置」
+        if (!CustomProfiles.isBlank(state.profile)) {
+          profile = CustomProfiles.capture(customEngineFields(), function () { return ''; });
+          profile.id = CustomProfiles.mintId(list);
+          list = CustomProfiles.upsert(list, profile);
+        } else {
+          profile = state.profile;
+        }
+      }
+      activateCustomProfile(list, profile, containerEl, store);
+    }
+
+    // 「确定」时把草稿一并写回当前档案(镜像键由 buildEngineFooter 原有的 store.set 写入)
+    function commitCustomProfile(values) {
+      var state = ensureCustomProfiles();
+      var profile = { id: state.activeId, name: values[CUSTOM_PROFILE_NAME] || '' };
+      customEngineFields().forEach(function (f) { profile[f.id] = values[f.id] || ''; });
+      setCustomProfileActive(CustomProfiles.upsert(state.list, profile), profile);
+    }
+
+    // 删掉当前档案并切到剩下的一条;只剩一条时不给删,免得进入「没有任何配置」的死角
+    function deleteCustomProfile(containerEl, store) {
+      var state = ensureCustomProfiles();
+      if (state.list.length < 2) return;
+      if (typeof window.confirm === 'function' && !window.confirm(t('transCustomProfileDeleteConfirm'))) return;
+      var list = CustomProfiles.remove(state.list, state.activeId);
+      activateCustomProfile(list, CustomProfiles.find(list, CustomProfiles.activeOf('', list)), containerEl, store);
+    }
+
+    // 配置选择行:自定义引擎区顶部的一行下拉,末项永远是「新建配置」
+    function buildProfileRow(state, containerEl, store) {
+      var row = document.createElement('div');
+      row.className = 'setting-row';
+      var label = document.createElement('label');
+      label.className = 'setting-label';
+      label.dataset.i18n = 'transCustomProfile';
+      label.textContent = t('transCustomProfile');
+      row.appendChild(label);
+
+      var wrap = document.createElement('div');
+      wrap.className = 'lang-select';
+      var trigger = document.createElement('button');
+      trigger.type = 'button';
+      trigger.className = 'lang-trigger';
+      trigger.innerHTML = '<span class="lang-trigger-label"></span>';
+      var listEl = document.createElement('div');
+      listEl.className = 'lang-list';
+      wrap.appendChild(trigger);
+      wrap.appendChild(listEl);
+      var options = state.list.map(function (p) { return p.id; });
+      options.push(CUSTOM_PROFILE_NEW);
+      var dropdown = buildDropdown(
+        wrap, listEl, options,
+        function (id) {
+          if (id === CUSTOM_PROFILE_NEW) return t('transCustomProfileNew');
+          return CustomProfiles.label(CustomProfiles.find(state.list, id), t('transCustomProfileUntitled'));
+        },
+        function () { return state.activeId; },
+        function (id) { selectCustomProfile(id, containerEl, store); }
+      );
+      dropdown.updateTrigger();
+      engineFieldDropdowns.push(dropdown);
+      row.appendChild(wrap);
+      return row;
+    }
+
+    // 配置名行:给这一家起个名字,下拉里就显示它;留空则回落到模型名
+    function buildNameRow(editStore, containerEl, locked) {
+      var row = document.createElement('div');
+      row.className = 'setting-row';
+      var label = document.createElement('label');
+      label.className = 'setting-label';
+      label.dataset.i18n = 'transCustomProfileName';
+      label.textContent = t('transCustomProfileName');
+      row.appendChild(label);
+      var input = buildFieldInput({
+        id: CUSTOM_PROFILE_NAME,
+        type: 'text',
+        placeholderKey: 'transCustomProfileNamePlaceholder'
+      }, CUSTOM_PROFILE_NAME, editStore);
+      if (locked) input.disabled = true;
+      row.appendChild(input);
+      containerEl.appendChild(row);
+    }
+
     // 渲染当前引擎的配置字段(文本框/下拉/模型拉取按钮);已确认的引擎锁定为只读
     function renderEngineSection(containerEl, store) {
       containerEl.innerHTML = '';
@@ -381,20 +528,32 @@
       var eng = TranslateEngine.ENGINES[engId] || TranslateEngine.ENGINES.google;
       var fields = eng.fields || [];
       var locked = localStorage.getItem('ui.trans.locked.' + engId) === '1';
+      // 自定义引擎的各字段是「当前档案」的内容(镜像键只是它的投影),其余引擎仍直读 localStorage
+      var customProfiles = engId === CUSTOM_ENGINE_ID ? ensureCustomProfiles() : null;
       var draft = {};
-      fields.forEach(function (f) { draft[f.id] = storedEngineField(f); });
+      fields.forEach(function (f) {
+        draft[f.id] = customProfiles ? (customProfiles.profile[f.id] || '') : storedEngineField(f);
+      });
+      draft[CUSTOM_PROFILE_NAME] = customProfiles ? (customProfiles.profile[CUSTOM_PROFILE_NAME] || '') : '';
       var editStore = {
         get: function (fullKey) {
+          if (fullKey === CUSTOM_PROFILE_NAME) return draft[CUSTOM_PROFILE_NAME];
           var field = fields.find(function (f) { return f.key === fullKey; });
           return field ? draft[field.id] : '';
         },
         set: function (fullKey, value) {
+          if (fullKey === CUSTOM_PROFILE_NAME) { draft[CUSTOM_PROFILE_NAME] = value; return; }
           var field = fields.find(function (f) { return f.key === fullKey; });
           if (field) draft[field.id] = value;
         },
         engine: store.engine
       };
       engineFieldDropdowns = [];
+
+      if (customProfiles) {
+        containerEl.appendChild(buildProfileRow(customProfiles, containerEl, store));
+        buildNameRow(editStore, containerEl, locked);
+      }
 
       fields.forEach(function (f) {
         var fullKey = f.key;
@@ -558,6 +717,11 @@
           (eng.fields || []).forEach(function (f) {
             store.set(f.key, values[f.id]);
           });
+          // 自定义引擎的「确定」= 保存这一家:草稿连同名字一起写进当前档案,换回来时还在
+          if (engId === CUSTOM_ENGINE_ID) {
+            values[CUSTOM_PROFILE_NAME] = editStore.get(CUSTOM_PROFILE_NAME);
+            commitCustomProfile(values);
+          }
           localStorage.setItem('ui.trans.locked.' + engId, '1');
           store.onFieldChange && store.onFieldChange();
         }
@@ -566,6 +730,18 @@
 
       actions.appendChild(testBtn);
       actions.appendChild(saveBtn);
+      // 只剩一条配置时不给删:至少留一家,否则界面会退化成"空白且无处可填"
+      if (engId === CUSTOM_ENGINE_ID && ensureCustomProfiles().list.length > 1) {
+        var deleteBtn = document.createElement('button');
+        deleteBtn.type = 'button';
+        deleteBtn.className = 'engine-delete-btn';
+        deleteBtn.dataset.i18n = 'transCustomProfileDelete';
+        deleteBtn.textContent = t('transCustomProfileDelete');
+        deleteBtn.addEventListener('click', function () {
+          deleteCustomProfile(containerEl, store);
+        });
+        actions.appendChild(deleteBtn);
+      }
       footer.appendChild(status);
       footer.appendChild(actions);
       return footer;

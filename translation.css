@@ -791,6 +791,12 @@ body.light-mode .settings-body .theme-mode-opt:not(.active):hover { background: 
   color: var(--accent-text);
 }
 .engine-save-btn:hover { opacity: 0.88; }
+.engine-delete-btn {
+  background: transparent;
+  color: var(--trans-muted);
+}
+.engine-delete-btn:hover { background: rgba(255, 255, 255, 0.08); color: #f87171; }
+body.light-mode .engine-delete-btn:hover { background: rgba(0, 0, 0, 0.06); }
 body.light-mode .engine-test-btn {
   background: rgba(0, 0, 0, 0.06);
   color: var(--trans-text);

@@ -2882,7 +2882,9 @@ if (engineSelectorEl && engineListEl) {
   // 重新写回本机,登记在,默认导出才不会把它们再带出去
   const SENSITIVE_CONFIG_KEYS = new Set([
     'trans.msKey',
-    'trans.custom.key'
+    'trans.custom.key',
+    // 多家自定义配置的档案表:每条档案都带着自己的 API Key,同样算敏感
+    'trans.custom.profiles'
   ].concat(REMOVED_ENGINE_SECRETS));
   // 上述开关的记忆键(记住选择,避免每次导出都要重设)
   const EXPORT_SECRETS_KEY = 'exportIncludeSecrets';

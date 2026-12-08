@@ -284,11 +284,13 @@ console.log('2. 内容脚本(dom-utils.js → page-trans-spec.js → mt-debug.js
 console.log('3. 扩展页面(translation.html 的经典 <script> 顺序)');
 {
   const s = makeSandbox(false);
-  // translation.html 的顺序:lang.js → translate-engine.js → color-utils.js → color-picker.js → dom-utils.js → page-trans-spec.js → mt-debug.js → translation.js
-  for (const f of ['lang.js', 'translate-engine.js', 'color-utils.js', 'color-picker.js', 'dom-utils.js', 'page-trans-spec.js', 'mt-debug.js']) {
+  // translation.html 的顺序:lang.js → translate-engine.js → custom-profiles.js → color-utils.js → color-picker.js → dom-utils.js → page-trans-spec.js → mt-debug.js → translation.js
+  for (const f of ['lang.js', 'translate-engine.js', 'custom-profiles.js', 'color-utils.js', 'color-picker.js', 'dom-utils.js', 'page-trans-spec.js', 'mt-debug.js']) {
     load(s, f, { asClassicScript: true });
   }
   ok(typeof s.TranslateEngine === 'object', 'translate-engine.js 以经典脚本方式仍挂全局(不是 ESM)');
+  ok(typeof s.CustomProfiles === 'object' && typeof s.CustomProfiles.parse === 'function',
+    'custom-profiles.js 以经典脚本方式挂到全局(侧栏靠它读写多套自定义配置)');
   ok(typeof s.ColorUtils === 'object', 'ColorUtils 已挂到全局');
   ok(typeof s.ColorPicker === 'object', 'ColorPicker 已挂到全局');
 }
